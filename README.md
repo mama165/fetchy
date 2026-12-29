@@ -30,7 +30,7 @@ Fetchy has two sides, built from the same design system: same screens, same word
 | | Status | Stack | Role |
 | :--- | :--- | :--- | :--- |
 | 📱 **Mobile** (`android/`) | 🟢 in use | Kotlin, Jetpack Compose | Search the photos on your phone, offline |
-| 💻 **Desktop** (Go, `cmd/`, `domain/`, …) | 🚧 in progress | Go, Python specialists | Scan folders, read their content, index it |
+| 💻 **Desktop** (Go, `cmd/`, `domain/`, …) | 🚧 in progress | Go, gRPC, Python specialists | Scan folders with supervised concurrent workers, read their content, index it |
 
 The code is different (Kotlin on one side, Go on the other), but the behavior is the same. A search, a correction or a *Hors sujet*? It works the same way everywhere. 🤝
 
@@ -52,6 +52,20 @@ The desktop side does the same job on your computer's folders:
 
 A free sentence can become a search plan without any model: `domain/query` reads the request and turns it into filters. 🧭 For now, it understands French.
 
+### ⚙️ Under the hood: concurrency
+
+The desktop side is a single Go process built like a small distributed system, without the network:
+
+- 🛡️ **Supervisor.** Every worker runs in its own goroutine. A panic is recovered, the worker restarts after a delay, and the rest keeps running. One `cancel()` stops everything cleanly.
+- 🚰 **Backpressure.** Stages talk through bounded channels. When the specialists are slow, the pressure flows back up to the scanner, which slows down: memory stays flat, from 10 thousand files to 10 million.
+- 🌳 **Parallel tree walk, deadlock-free.** Scanners share one queue of folders and feed it themselves. When it is full, a scanner explores the folder itself instead of waiting. A `WaitGroup` counts the folders left, so the end of the scan is known exactly.
+- 🧩 **Sidecar specialists.** Python processes (PDF, audio, image) are started and watched by Go and reached over gRPC. On Linux, the kernel kills them if Go dies (`Pdeathsig`): no orphans.
+- 📦 **Batching.** Results are flushed by size or by timeout, with a short lock and a buffer swap.
+- 📊 **Observability.** Heartbeats, CPU and memory of every process, and the fill level of every channel.
+- ✅ **CI.** Tests with the race detector, `golangci-lint`, `govulncheck` and benchmarks.
+
+Details in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 The Go code mirrors what the Android app does, on top of Go's strengths with files, folders and concurrency. A desktop interface will follow the same design system. 🎨
 
 ## 🏗️ Principles
@@ -67,6 +81,7 @@ The Go code mirrors what the Android app does, on top of Go's strengths with fil
 ```
 android/        📱 Android app (Kotlin, Compose)
 cmd/ domain/ …  💻 Go program: scanner, analysis, search plans
+runtime/        ⚙️ Supervisor, workers, pipeline
 services/       🐍 Python specialists (PDF, audio, image)
 proto/          🔌 gRPC contracts
 docs/           📚 Architecture, sequence, performance, query, catalog
