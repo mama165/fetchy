@@ -1,0 +1,621 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fetchy Go engine</title>
+<meta name="claude:search" content="Interactive architecture walkthrough of the Fetchy desktop engine written in Go: supervised goroutines, bounded channels with backpressure, batched storage in BadgerDB and Bluge, and Python specialists called over gRPC. A timeline with five steps (scan, store, analyze, recover, shut down) plays the story; you can pause, replay, jump to a step, change speed, slow the specialists, trigger a panic or stop. Clean technical diagram, like a system design figure.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#07130d);--panel:light-dark(#f6f7f8,#0c1d15);--line:light-dark(#e1e5e9,#1d3529);
+--ink:light-dark(#0b0b10,#e9f2ed);--mute:light-dark(#5b6470,#93a89c);
+--acc:light-dark(#00a862,#1fc77e);--soft:light-dark(#eafaf2,#0f2a1d);--onacc:light-dark(#ffffff,#04150c);
+--warn:light-dark(#c47400,#f0a020);--bad:light-dark(#d92d20,#ff5a4a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(20px,3vw,40px);padding-left:max(4vw,16px);padding-right:max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2{font-family:"Space Grotesk",Inter,sans-serif;font-weight:500;line-height:1.05;margin:0 0 12px}
+h1{font-size:clamp(32px,5vw,48px)}
+h2{font-size:clamp(24px,3vw,32px)}
+header p{max-width:70ch;color:var(--mute);margin:0 0 18px}
+code{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:.88em}
+.facts{display:flex;flex-wrap:wrap;gap:0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.facts div{flex:1 1 150px;padding:12px 16px 12px 0;font-size:14px;color:var(--mute)}
+.facts b{display:block;font:500 20px "Space Grotesk",sans-serif;color:var(--ink)}
+main{padding-top:0}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:16px}
+button,select{font:500 15px Inter,sans-serif;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;min-height:44px;padding:0 16px;cursor:pointer}
+button:hover,select:hover{border-color:var(--mute)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+button:disabled{opacity:.4;cursor:default}
+#play{background:var(--ink);color:var(--bg);border-color:var(--ink);display:inline-flex;align-items:center;gap:8px;min-width:104px}
+#play svg{width:14px;height:14px;fill:currentColor}
+#panic{color:var(--bad)}
+label.ctl{display:inline-flex;align-items:center;gap:8px;font-size:15px;color:var(--mute)}
+select{font-size:16px;padding:0 10px}
+input[type=range]{accent-color:var(--acc);width:100px;height:44px}
+output{color:var(--ink);font-weight:600;width:2.2em}
+/* timeline */
+.tl{margin-bottom:18px}
+.segs{display:flex;gap:4px}
+.seg{flex:1 1 0;min-width:76px;display:grid;gap:6px;padding:0;border:0;background:none;text-align:left;min-height:44px;border-radius:0}
+.seg .tr{display:block;height:6px;border-radius:3px;background:var(--line);overflow:hidden}
+.seg .fl{display:block;height:100%;width:0;background:var(--acc)}
+.seg .nm{font-size:13px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.seg.on .nm{color:var(--ink);font-weight:600}
+.seg:hover .nm{color:var(--ink)}
+.cap{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline;margin-top:8px}
+.cap p{margin:0;flex:1 1 320px;font-size:15px}
+.cap b{font-weight:600}
+.cap time{font:500 13px "JetBrains Mono",monospace;color:var(--mute)}
+.grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:20px;align-items:start}
+@media(max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}}
+figure{margin:0;border:1px solid var(--line);border-radius:12px;padding:8px;background:var(--bg)}
+svg#stage{display:block;width:100%;height:auto}
+aside{display:grid;gap:16px}
+.box{border:1px solid var(--line);border-radius:12px;padding:16px}
+.box h3{font:600 14px Inter,sans-serif;color:var(--mute);margin:0 0 10px}
+#log{list-style:none;margin:0;padding:0;display:grid;gap:8px;min-height:290px}
+#log li{border-left:2px solid var(--acc);padding:1px 0 1px 10px;font-size:14px;line-height:1.45}
+#log li.warn{border-color:var(--warn)}#log li.py{border-color:var(--bad)}#log li.ok{border-color:var(--ink)}
+#log time{display:block;color:var(--mute);font:500 12px "JetBrains Mono",monospace}
+.g{display:grid;grid-template-columns:6.5em minmax(0,1fr) 3em;gap:10px;align-items:center;font-size:14px;margin:6px 0}
+.g span:first-child{font:500 13px "JetBrains Mono",monospace}
+.track{height:6px;border-radius:3px;background:var(--line);overflow:hidden}
+.fill{height:100%;background:var(--acc);width:0;transition:width .3s}
+.fill.hot{background:var(--warn)}
+.g b{font-weight:500;text-align:right;font-variant-numeric:tabular-nums}
+.note{color:var(--mute);font-size:13px;margin:8px 0 0}
+.counts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.counts div{font-size:13px;color:var(--mute)}
+.counts b{display:block;font:500 26px "Space Grotesk",sans-serif;color:var(--ink);font-variant-numeric:tabular-nums}
+.counts .acc b{color:var(--acc)}.counts .bad b{color:var(--bad)}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:0 28px;margin-top:8px}
+.cards article{border-top:1px solid var(--line);padding:16px 0}
+.cards h3{font:500 19px "Space Grotesk",sans-serif;margin:0 0 6px}
+.cards p{margin:0 0 8px;color:var(--mute);font-size:15px}
+.cards p.f{margin:0;color:var(--ink);font:500 13px "JetBrains Mono",monospace}
+ol.read{margin:12px 0 0;padding-left:22px;color:var(--mute)}
+ol.read li{margin:4px 0}ol.read code{color:var(--ink)}
+footer{color:var(--mute);font-size:13px;border-top:1px solid var(--line)}
+/* svg */
+svg text{font-family:Inter,sans-serif;fill:var(--ink)}
+.lbl{font:500 14px "JetBrains Mono",monospace;fill:var(--mute)}
+.lbl.full{fill:var(--warn)}
+.small{font-size:13px;fill:var(--mute)}
+.slot{fill:var(--panel);stroke:var(--line);stroke-width:1.2}
+.slot.res{stroke:var(--acc);stroke-dasharray:3 3}
+.box2{fill:var(--panel);stroke:var(--line);stroke-width:1.2}
+.w .core{fill:var(--bg);stroke:var(--acc);stroke-width:2;transition:fill .2s,stroke .2s}
+.w .name{font:500 13px Inter,sans-serif;text-anchor:middle}
+.w .st{font:500 12px "JetBrains Mono",monospace;text-anchor:middle;fill:var(--mute)}
+.w .spin{fill:none;stroke:var(--acc);stroke-width:1.5;stroke-dasharray:4 8;opacity:0;transform-box:fill-box;transform-origin:center;animation:spin 1.8s linear infinite}
+.w.busy .core{fill:var(--acc)}.w.busy .name{fill:var(--onacc)}.w.busy .spin{opacity:.7}
+.w.wait .core{fill:var(--soft)}.w.wait .spin{opacity:.7}
+.w.idle .core{stroke-opacity:.45}
+.w.blocked .core{stroke:var(--warn);stroke-width:3.5}.w.blocked .st{fill:var(--warn)}
+.w.pause .core{stroke:var(--warn);stroke-dasharray:4 4}.w.pause .st{fill:var(--warn)}
+.w.crash .core{fill:var(--bad);stroke:var(--bad)}.w.crash .name{fill:#fff}.w.crash .st{fill:var(--bad)}
+.w.restart .core{stroke:var(--bad);stroke-dasharray:3 5}.w.restart .st{fill:var(--bad)}
+.w.stopped .core{fill:var(--line);stroke:var(--line)}.w.stopped .name,.w.stopped .st{fill:var(--mute)}
+.w.hide{display:none}
+.sp rect{fill:var(--panel);stroke:var(--ink);stroke-width:1.2}
+.sp.on rect{fill:var(--soft);stroke:var(--acc);stroke-width:2}
+.sp.off{opacity:.4}
+.sp .t{font:500 16px "Space Grotesk",sans-serif;text-anchor:middle}
+.sp .s{font:500 12px "JetBrains Mono",monospace;text-anchor:middle;fill:var(--mute)}
+.grpc{stroke:var(--mute);stroke-width:1.2;stroke-dasharray:4 5;fill:none}
+.sup{fill:none;stroke:var(--mute);stroke-width:1.2;stroke-dasharray:6 6;opacity:.6;transition:stroke .2s}
+.sup.flash{stroke:var(--bad);opacity:1;stroke-width:2.5}
+.loop{fill:none;stroke:var(--mute);stroke-width:1.2;marker-end:url(#arr)}
+.flow{stroke:var(--line);stroke-width:2;marker-end:url(#arr2)}
+.thr{stroke:var(--warn);stroke-width:1.5}.thrt{fill:var(--warn);font-size:13px}
+@keyframes spin{to{transform:rotate(360deg)}}
+body.paused .w .spin{animation-play-state:paused}
+@media(prefers-reduced-motion:reduce){.w .spin{animation:none}.fill{transition:none}}
+</style>
+</head>
+<body>
+<header class="band"><div class="wrap">
+<h1>Fetchy desktop engine</h1>
+<p>A single Go process that walks a disk, makes every file findable by name at once, then hands the heavy analysis to Python specialists. Each circle is a goroutine, each row of slots a bounded channel. Time is slowed down so every hand-off can be seen.</p>
+<div class="facts">
+  <div><b>Supervised</b>goroutines restart after a panic</div>
+  <div><b>4 channels</b>bounded, with backpressure</div>
+  <div><b>BadgerDB + Bluge</b>embedded store and full-text index</div>
+  <div><b>3 sidecars</b>Python specialists over gRPC</div>
+</div>
+</div></header>
+
+<main class="band"><div class="wrap">
+<div class="bar">
+  <button id="play" type="button"><svg viewBox="0 0 16 16" id="ico"></svg><span id="playt">Pause</span></button>
+  <button id="replay" type="button">Replay</button>
+  <label class="ctl" for="speed">Speed
+    <select id="speed"><option value="0.1">0.1× (very slow)</option><option value="0.2">0.2×</option><option value="0.35">0.35×</option><option value="0.5" selected>0.5×</option><option value="0.75">0.75×</option><option value="1">1×</option><option value="1.5">1.5×</option><option value="2">2×</option></select>
+  </label>
+  <label class="ctl" for="slow">Slow specialists <input type="range" id="slow" min="1" max="5" step="1" value="1"><output id="slowv" for="slow">×1</output></label>
+  <button id="panic" type="button">Trigger a panic</button>
+  <button id="stop" type="button">Stop</button>
+</div>
+
+<div class="tl">
+  <div class="segs" id="segs"></div>
+  <div class="cap"><p id="cap"></p><time id="clock"></time></div>
+</div>
+
+<div class="grid">
+<figure>
+<svg id="stage" viewBox="0 0 640 1080" role="img" aria-label="Animated diagram of the Go pipeline: scanners, channels, sink, analysis workers and Python specialists">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" style="fill:var(--mute)"/></marker>
+    <marker id="arr2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" style="fill:var(--line)"/></marker>
+  </defs>
+  <rect id="sup" class="sup" x="140" y="158" width="372" height="694" rx="20"/>
+  <text x="152" y="872" class="small">Supervisor: each worker in its own goroutine, recover() then restart</text>
+  <g transform="translate(34,92)">
+    <path d="M0 6h20l6 6h34v30H0z" style="fill:var(--panel);stroke:var(--mute);stroke-width:1.2"/>
+    <text x="30" y="62" class="small" text-anchor="middle">root</text>
+  </g>
+  <path class="loop" d="M466 196 C 560 196, 560 110, 474 110"/>
+  <text x="530" y="146" class="small">sub-</text><text x="530" y="162" class="small">folders</text>
+  <text x="574" y="246" class="small" text-anchor="middle">scanWG</text>
+  <text id="wg" x="574" y="280" text-anchor="middle" style="font:500 30px 'Space Grotesk',sans-serif">0</text>
+  <text id="wgnote" x="574" y="300" class="small" text-anchor="middle"></text>
+  <line class="flow" x1="320" y1="322" x2="320" y2="335"/>
+  <line class="flow" x1="320" y1="404" x2="320" y2="418"/>
+  <line class="flow" x1="320" y1="464" x2="320" y2="470"/>
+  <line class="flow" x1="320" y1="664" x2="320" y2="680"/>
+  <g id="chans"></g>
+  <g id="thr"></g>
+  <rect class="box2" x="170" y="566" width="300" height="76" rx="10"/>
+  <text x="182" y="588" class="lbl">AnalysisSink</text>
+  <text x="458" y="588" class="small" text-anchor="end">batch of 5 (500 in config)</text>
+  <g id="buf"></g>
+  <rect x="182" y="628" width="276" height="4" rx="2" style="fill:var(--line)"/>
+  <rect id="tbar" x="182" y="628" width="0" height="4" rx="2" style="fill:var(--warn)"/>
+  <text x="182" y="656" class="small">AfterFunc: forced flush after 500 ms</text>
+  <g transform="translate(540,574)">
+    <path d="M0 10v56a40 10 0 0 0 80 0V10" style="fill:var(--panel);stroke:var(--ink);stroke-width:1.2"/>
+    <ellipse cx="40" cy="10" rx="40" ry="10" style="fill:var(--bg);stroke:var(--ink);stroke-width:1.2"/>
+    <text id="dbn" x="40" y="54" text-anchor="middle" style="font:500 22px 'Space Grotesk',sans-serif">0</text>
+    <text x="40" y="96" class="small" text-anchor="middle">BadgerDB</text>
+    <text x="40" y="112" class="small" text-anchor="middle">+ Bluge</text>
+  </g>
+  <rect x="22" y="320" width="28" height="470" rx="14" class="box2"/>
+  <text transform="translate(41,555) rotate(-90)" class="small" text-anchor="middle">telemetryChan · best effort, never blocks</text>
+  <circle id="hb" cx="36" cy="296" r="6" style="fill:var(--acc)" opacity=".3"/>
+  <text x="36" y="278" class="small" text-anchor="middle">heartbeat</text>
+  <text x="320" y="896" class="small" text-anchor="middle">Coordinator.Analyze: one goroutine per specialist, then wg.Wait()</text>
+  <path class="grpc" d="M320 906 L120 950"/><path class="grpc" d="M320 906 L320 950"/><path class="grpc" d="M320 906 L520 950"/>
+  <text x="352" y="934" class="small">gRPC</text>
+  <g id="sps"></g>
+  <text id="endnote" x="320" y="1070" class="small" text-anchor="middle"></text>
+  <g id="ws"></g>
+  <g id="fly"></g>
+</svg>
+</figure>
+
+<aside>
+  <div class="box"><h3>Right now</h3><ul id="log" aria-live="polite"></ul></div>
+  <div class="box"><h3>Channel fill</h3><div id="gauges"></div>
+    <p class="note">Sampled every second by <code>ChannelCapacityWorker</code> with <code>len()</code> and <code>cap()</code>, without blocking anything.</p></div>
+  <div class="box counts" id="counts"></div>
+</aside>
+</div>
+</div></main>
+
+<section class="band"><div class="wrap">
+<h2>What to watch</h2>
+<div class="cards">
+  <article><h3>Bounded channels brake on their own</h3><p>When the specialists are slower than the scan, <code>jobChan</code> fills, the fanout blocks in its flush, then <code>eventChan</code> and <code>fileChan</code> fill in turn and the scanners pause. Memory stays flat.</p><p class="f">sink/analysis_sink.go · file_scanner.go</p></article>
+  <article><h3>The tree walk never deadlocks</h3><p>Scanners read <code>dirChan</code> and feed it themselves. When it is full, a scanner explores the subfolder itself instead of waiting for a slot nobody would free.</p><p class="f">handleDirectory · select with default</p></article>
+  <article><h3>scanWG knows when the scan is over</h3><p>Every folder found does <code>Add(1)</code>, every folder finished does <code>Done()</code>. At zero, a goroutine closes <code>scanDone</code>, which tells every listener at once.</p><p class="f">runtime/orchestrator.go</p></article>
+  <article><h3>A panic stays local</h3><p>The supervisor catches it with <code>recover()</code>, reports it without blocking, waits <code>restartInterval</code> and restarts that worker alone. The work it held is lost; the rest keeps going.</p><p class="f">runtime/workers/supervisor.go</p></article>
+  <article><h3>Findable first, understood later</h3><p>The sink stores each batch before queuing it for analysis, so a file is searchable by name right away. Specialist results are merged into the same record later.</p><p class="f">processAndStore · handleAnalysisSegment</p></article>
+  <article><h3>One cancel() stops everything</h3><p>Every loop selects on <code>ctx.Done()</code>. <code>Stop()</code> cancels the context, <code>Close()</code> releases blocked sends, <code>wg.Wait()</code> returns when all have exited, and the kernel kills the sidecars (<code>Pdeathsig</code>).</p><p class="f">Orchestrator.Stop · runtime/proc_linux.go</p></article>
+</div>
+<ol class="read">
+  <li><code>runtime/orchestrator.go</code>: which channels and workers exist</li>
+  <li><code>runtime/workers/supervisor.go</code>: the restart loop</li>
+  <li><code>runtime/workers/file_scanner.go</code>: parallel walk and backpressure</li>
+  <li><code>sink/analysis_sink.go</code>: batches, buffer swap and Close</li>
+  <li><code>runtime/coordinator.go</code>: sidecars and parallel fan-out</li>
+</ol>
+</div></section>
+
+<footer class="band"><div class="wrap">Channel names, worker names and rules come from the code. The folder tree, the durations and the number of goroutines are scaled down for the screen: the local config runs 10 scanners, 30 fanouts and 4 analysis workers, with 10-slot channels and batches of 500.</div></footer>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const NS = 'http://www.w3.org/2000/svg';
+const mk = (tag, attrs, parent) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (parent) parent.appendChild(e); return e; };
+const COL = { pdf: '#e09b00', audio: '#7b61d9', image: '#0ea5a0', text: '#8b95a1' };
+const DIRC = 'var(--ink)';
+const FLY = 380, BATCH = 5, TIMEOUT = 2400, RESTART = 2200, SOFT = 0.6, HARD = 0.85, STEP = 16;
+const SPEC = { pdf: { name: 'PDF', port: 50055, x: 120, dur: 1400 }, audio: { name: 'Audio · Whisper', port: 50056, x: 320, dur: 2600 }, image: { name: 'Image', port: 50057, x: 520, dur: 1800 } };
+const STEPS = [
+  { key: 'scan', name: 'Scan', text: 'Three scanner goroutines share dirChan, push subfolders back into it, and send every allowed file to fileChan. Types are read from the first bytes.' },
+  { key: 'store', name: 'Store', text: 'Fanout goroutines feed the sink. Each batch is swapped out under a short lock and written to BadgerDB and Bluge: files are findable by name.' },
+  { key: 'analyze', name: 'Analyze', text: 'Analysis workers send each file to its Python specialist over gRPC. The specialists are slower than the scan, so jobChan fills and the pressure flows back up.' },
+  { key: 'recover', name: 'Recover', text: 'A worker panics. The supervisor recovers it inside its goroutine, reports the restart without blocking, and brings it back. The rest never stops.' },
+  { key: 'stop', name: 'Shut down', text: 'One Stop(): the context is cancelled, every goroutine leaves its select, wg.Wait() returns, and the kernel stops the Python sidecars.' }
+];
+
+function rng(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+function buildTree() {
+  const r = rng(7), pick = a => a[Math.floor(r() * a.length)];
+  const dirs = ['Photos', 'Trips', '2024', '2025', 'Music', 'Podcasts', 'Invoices', 'Bank', 'Work', 'Projects', 'Scans', 'Notes', 'Family', 'Archive', 'School', 'Home'];
+  const files = [['pdf', ['invoice', 'contract', 'manual', 'statement', 'ticket'], '.pdf'], ['audio', ['memo', 'podcast', 'song', 'interview'], '.mp3'], ['image', ['beach', 'cat', 'whiteboard', 'party', 'scan'], '.jpg'], ['text', ['notes', 'todo', 'list'], '.txt']];
+  let n = 0;
+  const gen = (name, depth) => {
+    const node = { name, entries: [] };
+    const nf = 2 + Math.floor(r() * 3);
+    for (let i = 0; i < nf; i++) { const [type, names, ext] = pick(files); node.entries.push({ kind: 'file', type, ok: true, name: pick(names) + '-' + (++n) + ext }); }
+    if (r() < 0.25) node.entries.push({ kind: 'file', ok: false, name: pick(['setup.exe', 'archive.zip', 'video.mp4']) });
+    if (r() < 0.15) node.entries.push({ kind: 'link', name: 'shortcut' });
+    const nd = depth === 0 ? 4 : depth === 1 ? 2 + Math.floor(r() * 2) : depth === 2 ? Math.floor(r() * 2.2) : 0;
+    for (let i = 0; i < nd; i++) node.entries.push(Object.assign(gen(pick(dirs), depth + 1), { kind: 'dir' }));
+    for (let i = node.entries.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [node.entries[i], node.entries[j]] = [node.entries[j], node.entries[i]]; }
+    return node;
+  };
+  const root = gen('/data', 0);
+  root.entries.push({ kind: 'file', type: 'pdf', ok: true, magic: true, name: 'invoice.dat' });
+  return root;
+}
+
+/* ---------- static drawing ---------- */
+const CH = { dir: { y: 96, label: 'dirChan · 10 slots' }, file: { y: 280, label: 'fileChan · 10 slots' }, event: { y: 424, label: 'eventChan' }, job: { y: 692, label: 'jobChan' } };
+const CAP = 10, SW = 26, SG = 3, X0 = 176;
+const slotX = i => X0 + i * (SW + SG);
+for (const k in CH) {
+  const c = CH[k];
+  c.lbl = mk('text', { x: X0, y: c.y - 8, class: 'lbl' }, $('chans')); c.lbl.textContent = c.label;
+  c.slots = []; c.dots = [];
+  for (let i = 0; i < CAP; i++) {
+    c.slots.push(mk('rect', { x: slotX(i), y: c.y, width: SW, height: 28, rx: 5, class: 'slot' }, $('chans')));
+    c.dots.push(mk('circle', { cx: slotX(i) + SW / 2, cy: c.y + 14, r: 7, style: 'fill:none' }, $('chans')));
+  }
+}
+mk('text', { x: X0, y: CH.file.y + 48, class: 'thrt' }, $('thr')).textContent = 'scanner pauses';
+for (const [p, t] of [[SOFT, '20 ms'], [HARD, '200 ms']]) {
+  const x = X0 + p * CAP * (SW + SG) - SG / 2;
+  mk('line', { x1: x, y1: CH.file.y - 2, x2: x, y2: CH.file.y + 34, class: 'thr' }, $('thr'));
+  mk('text', { x: p === SOFT ? x - 18 : x + 22, y: CH.file.y + 48, class: 'thrt', 'text-anchor': 'middle' }, $('thr')).textContent = t;
+}
+const bufDots = [];
+for (let i = 0; i < BATCH; i++) {
+  mk('rect', { x: 290 + i * 34, y: 596, width: 28, height: 24, rx: 5, class: 'slot' }, $('buf'));
+  bufDots.push(mk('circle', { cx: 304 + i * 34, cy: 608, r: 6, style: 'fill:none' }, $('buf')));
+}
+const spEls = {};
+for (const k in SPEC) {
+  const s = SPEC[k], g = mk('g', { class: 'sp', transform: `translate(${s.x - 88},952)` }, $('sps'));
+  mk('rect', { width: 176, height: 92, rx: 10 }, g);
+  mk('text', { x: 88, y: 30, class: 't' }, g).textContent = s.name;
+  mk('text', { x: 88, y: 52, class: 's' }, g).textContent = 'Python · :' + s.port;
+  spEls[k] = { g, b: mk('text', { x: 88, y: 76, class: 's' }, g) };
+}
+$('segs').innerHTML = STEPS.map((s, i) => `<button type="button" class="seg" data-i="${i}"><span class="tr"><span class="fl"></span></span><span class="nm">${s.name}</span></button>`).join('');
+const segEls = [...document.querySelectorAll('.seg')];
+
+/* ---------- simulation ---------- */
+let S, W, flights, PLAN = null, slow = 1;
+const colorOf = it => it.dir ? DIRC : COL[it.type];
+function worker(kind, name, x, y, r = 30) {
+  const g = mk('g', { class: 'w idle' }, $('ws'));
+  mk('circle', { cx: x, cy: y, r: r + 6, class: 'spin' }, g);
+  mk('circle', { cx: x, cy: y, r, class: 'core' }, g);
+  mk('text', { x, y: y + 5, class: 'name' }, g).textContent = name;
+  const st = mk('text', { x, y: y + r + 20, class: 'st' }, g);
+  return { kind, name, x, y, g, st, state: 'idle', label: '', wait: 0, after: null, out: null, jobs: [], cur: null, stack: [], held: 0, sp: null };
+}
+function reset() {
+  $('ws').textContent = ''; $('fly').textContent = '';
+  flights = [];
+  S = { t: 0, tree: buildTree(), wg: 1, done: false, end: false, cancel: false, stopped: 0, killed: false, buf: [], timer: null, dirs: 0, found: 0, stored: 0, enriched: 0, skipped: 0, restarts: 0, sample: 0, hb: 0, logs: [], said: {}, rand: rng(11), m: { scan: 0 }, stopAt: 0, auto: true };
+  for (const k in CH) { CH[k].q = []; CH[k].res = 0; }
+  for (const k in SPEC) Object.assign(SPEC[k], { active: 0, done: 0, off: false });
+  W = [];
+  [210, 320, 430].forEach((x, i) => W.push(worker('scan', 'scan ' + (i + 1), x, 196)));
+  W.push(worker('ingest', 'ingest', 320, 368));
+  { const ig = W[W.length - 1].st; ig.setAttribute('x', 362); ig.setAttribute('y', 373); ig.style.textAnchor = 'start'; }
+  [250, 390].forEach((x, i) => W.push(worker('fanout', 'fanout ' + (i + 1), x, 504)));
+  [210, 320, 430].forEach((x, i) => W.push(worker('analysis', 'analysis ' + (i + 1), x, 786)));
+  S.tw = worker('timer', '', 150, 604, 13); S.tw.g.classList.add('hide'); W.push(S.tw);
+  $('stop').disabled = false; $('panic').disabled = false; $('endnote').textContent = '';
+  log('Orchestrator.Start: 9 goroutines start under the supervisor. The root /data is written to dirChan (scanWG = 1).', 'go');
+  send(CH.dir, { dir: true, node: S.tree }, { x: 64, y: 112 });
+  const count = n => n.entries.reduce((a, e) => a + (e.kind === 'dir' ? count(e) : e.kind === 'file' && e.ok && e.type !== 'text' ? 1 : 0), 0);
+  S.panicN = Math.floor(count(S.tree) * 0.8);
+  sample();
+}
+function log(text, kind = 'go') {
+  S.logs.unshift({ t: S.t, text, kind });
+  if (S.logs.length > 7) S.logs.length = 7;
+  S.logDirty = true;
+}
+const once = (key, text, kind) => { if (!S.said[key]) { S.said[key] = 1; log(text, kind); } };
+const ease = p => p < .5 ? 2 * p * p : 1 - (-2 * p + 2) ** 2 / 2;
+function fly(x0, y0, x1, y1, color, dur, onArrive, square) { flights.push({ x0, y0, x1, y1, color, dur, t: 0, onArrive, square }); }
+const slotPos = (c, i) => ({ x: slotX(Math.min(i, CAP - 1)) + SW / 2, y: c.y + 14 });
+const canSend = c => c.q.length + c.res < CAP;
+function send(c, item, from) { const p = slotPos(c, c.q.length + c.res); c.res++; fly(from.x, from.y, p.x, p.y, colorOf(item), FLY, () => { c.res--; c.q.push(item); }, item.dir); }
+function recv(c, w) { const item = c.q.shift(), p = slotPos(c, 0); fly(p.x, p.y, w.x, w.y, colorOf(item), FLY, null, item.dir); return item; }
+function set(w, state, label) { w.state = state; w.label = label; }
+function act(w, ms, label, state, fn) { set(w, state, label); w.wait = ms; w.after = fn || null; }
+function blip(w) { fly(w.x, w.y, 36, w.y < 320 ? 330 : w.y > 790 ? 780 : w.y, 'var(--acc)', 500, null); }
+
+function startDir(w, node) { act(w, 320, 'ReadDir', 'busy', () => { w.cur = { node, i: 0 }; S.dirs++; }); }
+function throttle(w, fn) {
+  const u = (CH.file.q.length + CH.file.res) / CAP;
+  if (u > HARD) { once('hard' + Math.floor(S.t / 4000), `fileChan is at ${Math.round(u * 100)}%: ${w.name} pauses 200 ms before the next folder.`, 'warn'); act(w, 1300, 'pause 200 ms', 'pause', fn); }
+  else if (u > SOFT) act(w, 500, 'pause 20 ms', 'pause', fn);
+  else fn();
+}
+function scan(w) {
+  if (w.out) {
+    if (canSend(CH.file)) { const it = w.out; w.out = null; send(CH.file, it, w); S.found++; act(w, FLY, 'fileChan <-', 'busy'); }
+    else { if (w.state !== 'blocked') once('fb' + w.name + Math.floor(S.t / 5000), `${w.name} is blocked: fileChan is full, it waits for a free slot.`, 'warn'); set(w, 'blocked', 'chan full'); }
+    return;
+  }
+  if (w.cur && w.cur.i < w.cur.node.entries.length) {
+    const e = w.cur.node.entries[w.cur.i++];
+    if (e.kind === 'dir') {
+      S.wg++;
+      if (canSend(CH.dir)) { send(CH.dir, { dir: true, node: e }, w); act(w, FLY, 'dirChan <-', 'busy'); }
+      else { log(`dirChan is full: ${w.name} explores “${e.name}” itself instead of waiting. That is what prevents a deadlock.`, 'go'); w.held++; w.stack.push(w.cur); w.cur = null; startDir(w, e); }
+    } else if (e.kind === 'link') { once('link', `${w.name} skips a symbolic link: no endless loop in the tree.`, 'go'); act(w, 150, 'link skipped', 'busy'); }
+    else act(w, 230, '64 bytes', 'busy', () => {
+      if (!e.ok) { S.skipped++; once('skip' + e.name.slice(0, 5), `${e.name}: type not allowed, skipped as soon as its first bytes are read.`, 'go'); }
+      else { if (e.magic) log(`${e.name}: the first bytes say %PDF. It is a PDF, whatever the extension.`, 'ok'); w.out = { name: e.name, type: e.type }; }
+    });
+    return;
+  }
+  if (w.cur) { w.cur = null; w.held--; S.wg--; if (w.stack.length) { w.cur = w.stack.pop(); return; } checkScan(); }
+  if (S.cancel) return;
+  if (CH.dir.q.length) { const it = recv(CH.dir, w); w.held++; act(w, FLY, '<-dirChan', 'busy', () => throttle(w, () => startDir(w, it.node))); }
+  else set(w, 'idle', '<-dirChan');
+}
+function checkScan() { if (!S.done && S.wg === 0) { S.done = true; log('scanWG drops to zero: waitForScanCompletion closes scanDone. The scan is over; scanners keep waiting on dirChan.', 'ok'); } }
+function ingest(w) {
+  if (w.out) {
+    if (canSend(CH.event)) { send(CH.event, w.out, w); w.out = null; act(w, FLY, 'eventChan <-', 'busy'); }
+    else { if (w.state !== 'blocked') once('ib' + Math.floor(S.t / 5000), 'ingest is blocked: eventChan is full, so fileChan fills up next.', 'warn'); set(w, 'blocked', 'chan full'); }
+    return;
+  }
+  if (S.cancel) return;
+  if (CH.file.q.length) { const it = recv(CH.file, w); act(w, FLY, '<-fileChan', 'busy', () => act(w, 240, 'Analyze', 'busy', () => { w.out = it; })); }
+  else set(w, 'idle', '<-fileChan');
+}
+function pushJobs(w) {
+  if (canSend(CH.job)) { send(CH.job, w.jobs.shift(), { x: 320, y: 640 }); act(w, FLY, 'jobChan <-', 'busy'); }
+  else { if (w.state !== 'blocked') once('jb' + Math.floor(S.t / 5000), `${w.name || 'AfterFunc'} is blocked in flush: jobChan is full. The pressure flows back to eventChan, then to the scanners.`, 'warn'); set(w, 'blocked', w.kind === 'timer' ? '' : 'chan full'); }
+}
+function flush(w, why) {
+  S.timer = null;
+  const batch = S.buf; S.buf = [];
+  if (!S.m.store) S.m.store = S.t;
+  log(`Flush by ${why}: the batch of ${batch.length} is swapped out under a short lock, written to BadgerDB, then queued in jobChan.`, 'go');
+  batch.forEach((it, i) => fly(304 + i * 34, 608, 580, 600, COL[it.type], 500 + i * 60, () => { S.stored++; }));
+  const jobs = batch.filter(it => it.type !== 'text');
+  if (jobs.length < batch.length) once('txt', '.txt files are stored but have no specialist: findable by name only.', 'go');
+  act(w, 650, 'store', 'busy', () => { w.jobs = jobs; });
+}
+function fanout(w) {
+  if (w.jobs.length) return pushJobs(w);
+  if (S.cancel) return;
+  if (CH.event.q.length) {
+    const it = recv(CH.event, w);
+    act(w, FLY, '<-eventChan', 'busy', () => { blip(w); act(w, 160, 'Consume', 'busy', () => {
+      const i = S.buf.length; S.buf.push(it);
+      fly(w.x, w.y, 304 + i * 34, 608, COL[it.type], 300, null);
+      if (S.buf.length === 1 && !S.timer) S.timer = { t: 0 };
+      if (S.buf.length >= BATCH) flush(w, 'size');
+    }); });
+  } else set(w, 'idle', '<-eventChan');
+}
+function timerW(w) {
+  if (w.jobs.length) { w.g.classList.remove('hide'); return pushJobs(w); }
+  if (S.timer) { w.g.classList.remove('hide'); set(w, 'pause', ''); } else w.g.classList.add('hide');
+}
+function analysis(w) {
+  if (S.cancel) return;
+  if (!CH.job.q.length) return set(w, 'idle', '<-jobChan');
+  const it = recv(CH.job, w), sp = SPEC[it.type];
+  act(w, FLY, '<-jobChan', 'busy', () => {
+    fly(w.x, w.y, sp.x, 980, COL[it.type], 450, null);
+    act(w, 450, 'gRPC', 'busy', () => {
+      sp.active++; w.sp = sp;
+      if (!S.m.analyze) S.m.analyze = S.t;
+      once('sp' + it.type, `${w.name} sends ${it.name} to the ${sp.name} specialist (Python process, gRPC :${sp.port}) and waits for the reply.`, 'py');
+      act(w, sp.dur * slow, 'waits ' + sp.name.split(' ')[0], 'wait', () => {
+        sp.active--; sp.done++; w.sp = null;
+        fly(sp.x, 980, w.x, w.y, COL[it.type], 450, null);
+        act(w, 450, 'reply', 'busy', () => act(w, 260, 'merge', 'busy', () => { fly(w.x, w.y, 580, 600, COL[it.type], 700, () => { S.enriched++; }); blip(w); }));
+      });
+    });
+  });
+}
+const RUN = { scan, ingest, fanout, analysis, timer: timerW };
+
+function panic(target) {
+  if (S.cancel) return;
+  const alive = W.filter(w => w.kind !== 'timer' && !['crash', 'restart', 'stopped'].includes(w.state));
+  const busy = alive.filter(w => w.state !== 'idle');
+  const w = target || (busy.length ? busy : alive)[Math.floor(Math.random() * (busy.length || alive.length))];
+  if (!w) return;
+  if (!target) S.auto = false;
+  let lost = 'The work it held is lost';
+  if (w.kind === 'scan') { if (w.held > 0) { S.wg -= w.held; lost = `The defer Done() of its ${w.held} open folder(s) run, so scanWG stays right, but the rest of those folders is not explored`; } w.held = 0; w.cur = null; w.stack = []; }
+  if (w.kind === 'fanout' && w.jobs.length) { lost = `The ${w.jobs.length} file(s) of its flush never reach jobChan`; w.jobs = []; }
+  if (w.sp) { w.sp.active--; w.sp = null; }
+  w.out = null;
+  if (!S.m.recover) S.m.recover = S.t;
+  S.flash = 900;
+  log(`panic in ${w.name}: recover() catches it inside its goroutine and the others keep going. ${lost}.`, 'py');
+  act(w, 700, 'panic', 'crash', () => { blip(w); act(w, RESTART, 'restart', 'restart', () => { S.restarts++; set(w, 'idle', ''); log(`${w.name} is restarted by the supervisor after restartInterval (200 ms in config).`, 'ok'); }); });
+  checkScan();
+}
+function stop(manual) {
+  if (S.cancel) return;
+  if (manual) S.auto = false;
+  S.cancel = true; S.timer = null; S.m.stop = S.t;
+  log('Stop(): supervisor.Cancel() cancels the context and analysisSink.Close() releases blocked sends.', 'warn');
+  for (const w of W) w.stopAt = S.t + (['idle', 'blocked', 'pause', 'restart'].includes(w.state) ? 150 + S.rand() * 350 : 450 + S.rand() * 600);
+}
+function stopTick() {
+  for (const w of W) if (w.state !== 'stopped' && S.t >= w.stopAt) {
+    if (w.sp) { w.sp.active--; w.sp = null; }
+    w.wait = 0; w.after = null; w.jobs = []; w.out = null;
+    if (w.kind === 'timer') { w.g.classList.add('hide'); set(w, 'stopped', ''); } else set(w, 'stopped', 'ctx.Err()');
+  }
+  if (!S.stopped && W.every(w => w.state === 'stopped')) { S.stopped = S.t; log('wg.Wait() returns: every goroutine has exited and Supervisor.Run ends.', 'ok'); }
+  if (S.stopped && !S.killed && S.t - S.stopped > 1100) {
+    S.killed = S.t;
+    for (const k in SPEC) SPEC[k].off = true;
+    log('The program exits: the kernel stops the three Python specialists (Pdeathsig). No orphan process.', 'py');
+  }
+}
+function sample() {
+  S.gauges = [['dirChan', CH.dir], ['fileChan', CH.file], ['eventChan', CH.event], ['jobChan', CH.job]].map(([n, c]) => [n, c.q.length, CAP]);
+  S.gauges.push(['sink batch', S.buf.length, BATCH]);
+  S.gDirty = true;
+}
+function step(dt) {
+  S.t += dt;
+  for (const f of flights) f.t += dt;
+  const arrived = flights.filter(f => f.t >= f.dur); flights = flights.filter(f => f.t < f.dur);
+  for (const f of arrived) f.onArrive && f.onArrive();
+  if (S.flash > 0) S.flash -= dt;
+  if (S.timer && !S.cancel && !S.tw.jobs.length && S.tw.wait <= 0) { S.timer.t += dt; if (S.timer.t >= TIMEOUT && S.buf.length) flush(S.tw, 'timeout'); }
+  for (const w of W) {
+    if (w.state === 'stopped') continue;
+    if (w.wait > 0) { w.wait -= dt; if (w.wait > 0) continue; const f = w.after; w.after = null; if (f) { f(); continue; } }
+    if (w.state === 'crash' || w.state === 'restart') continue;
+    RUN[w.kind](w);
+  }
+  if (S.auto && !S.m.recover && S.enriched >= S.panicN) {
+    const t = W.find(w => w.kind === 'analysis' && w.state === 'wait') || W.find(w => w.kind === 'analysis' && w.state === 'busy') || W.find(w => w.kind !== 'timer' && w.state === 'busy');
+    if (t) panic(t);
+  }
+  if (S.cancel) stopTick();
+  else { S.sample += dt; if (S.sample >= 1000) { S.sample = 0; sample(); } }
+  S.hb += dt;
+  if (!S.end && S.done && !S.cancel && !flights.length && !S.buf.length && W.every(w => w.state === 'idle' || w.kind === 'timer') && Object.values(CH).every(c => !c.q.length)) {
+    S.end = S.t; sample();
+    log(`Everything is indexed: ${S.stored} files findable by name, ${S.enriched} enriched by a specialist. The goroutines wait for more.`, 'ok');
+    if (S.auto) S.stopAt = S.t + 2500;
+  }
+  if (S.auto && S.stopAt && !S.cancel && S.t >= S.stopAt) stop(false);
+}
+
+/* A whole run is deterministic, so it is played once ahead to place the steps on the timeline. */
+function plan() {
+  reset();
+  while (!(S.killed && S.t > S.killed + 800) && S.t < 600000) step(STEP);
+  const m = S.m, total = S.t;
+  const starts = [0, m.store || 0, m.analyze || 0, m.recover || 0, m.stop || 0];
+  PLAN = { starts, total };
+  reset();
+}
+function stepAt(t) { let i = 0; for (let k = 0; k < PLAN.starts.length; k++) if (t >= PLAN.starts[k]) i = k; return i; }
+function seek(t) { reset(); while (S.t < t) step(STEP); }
+
+/* ---------- render ---------- */
+function draw() {
+  for (const k in CH) {
+    const c = CH[k];
+    for (let i = 0; i < CAP; i++) {
+      const it = c.q[i];
+      c.dots[i].style.fill = it ? colorOf(it) : 'none';
+      c.slots[i].setAttribute('class', 'slot' + (!it && i < c.q.length + c.res ? ' res' : ''));
+    }
+    c.lbl.setAttribute('class', 'lbl' + (c.q.length + c.res >= CAP ? ' full' : ''));
+  }
+  bufDots.forEach((d, i) => { d.style.fill = S.buf[i] ? COL[S.buf[i].type] : 'none'; });
+  $('tbar').setAttribute('width', S.timer ? Math.min(1, S.timer.t / TIMEOUT) * 276 : 0);
+  $('sup').setAttribute('class', 'sup' + (S.flash > 0 ? ' flash' : ''));
+  for (const w of W) {
+    const cls = 'w ' + w.state + (w.kind === 'timer' && w.g.classList.contains('hide') ? ' hide' : '');
+    if (w.g.getAttribute('class') !== cls) w.g.setAttribute('class', cls);
+    const lab = w.state === 'restart' ? 'restart ' + Math.max(0, w.wait / 1000).toFixed(1) + ' s' : w.label;
+    if (w.st.textContent !== lab) w.st.textContent = lab;
+  }
+  $('wg').textContent = S.wg;
+  $('wgnote').textContent = S.done ? 'scanDone closed' : '';
+  for (const k in SPEC) {
+    const s = SPEC[k], e = spEls[k];
+    e.g.setAttribute('class', 'sp' + (s.off ? ' off' : s.active ? ' on' : ''));
+    e.b.textContent = s.off ? 'stopped' : `running ${s.active} · done ${s.done}`;
+  }
+  $('dbn').textContent = S.stored;
+  $('hb').setAttribute('opacity', S.cancel ? .1 : (S.hb % 2000) < 300 ? 1 : .3);
+  $('endnote').textContent = S.killed ? 'Program over. Press Replay to watch again.' : '';
+  let h = '';
+  for (const f of flights) {
+    const q = ease(Math.min(1, f.t / f.dur)), x = f.x0 + (f.x1 - f.x0) * q, y = f.y0 + (f.y1 - f.y0) * q;
+    h += f.square ? `<rect x="${x - 7}" y="${y - 7}" width="14" height="14" rx="3" style="fill:none;stroke:${f.color};stroke-width:2"/>` : `<circle cx="${x}" cy="${y}" r="6.5" style="fill:${f.color}"/>`;
+  }
+  $('fly').innerHTML = h;
+  if (S.logDirty) { S.logDirty = false; $('log').innerHTML = S.logs.map(l => `<li class="${l.kind}"><time>t = ${(l.t / 1000).toFixed(1)} s</time>${l.text}</li>`).join(''); }
+  if (S.gDirty) { S.gDirty = false; $('gauges').innerHTML = S.gauges.map(([n, l, c]) => `<div class="g"><span>${n}</span><div class="track"><div class="fill${l / c >= .8 ? ' hot' : ''}" style="width:${l / c * 100}%"></div></div><b>${l}/${c}</b></div>`).join(''); }
+  $('counts').innerHTML = [['Folders explored', S.dirs], ['Files found', S.found], ['Findable by name', S.stored, 'acc'], ['Enriched by a specialist', S.enriched, 'acc'], ['Skipped (type)', S.skipped], ['Restarts after panic', S.restarts, S.restarts ? 'bad' : '']].map(([l, v, c]) => `<div class="${c || ''}"><b>${v}</b>${l}</div>`).join('');
+  // timeline
+  const cur = S.cancel ? 4 : stepAt(S.t);
+  segEls.forEach((el, i) => {
+    const a = PLAN.starts[i], b = i < 4 ? PLAN.starts[i + 1] : PLAN.total;
+    const p = i < cur ? 1 : i > cur ? 0 : Math.max(0, Math.min(1, (S.t - a) / Math.max(1, b - a)));
+    el.firstChild.firstChild.style.width = (p * 100) + '%';
+    el.classList.toggle('on', i === cur);
+    el.style.flexGrow = Math.max(1, (b - a) / 1000);
+  });
+  const st = STEPS[cur];
+  const capText = `<b>${st.name}</b> · ${st.text}`;
+  if ($('cap').dataset.k !== st.key) { $('cap').dataset.k = st.key; $('cap').innerHTML = capText; }
+  $('clock').textContent = `${(Math.min(S.t, PLAN.total) / 1000).toFixed(1)} s / ${(PLAN.total / 1000).toFixed(1)} s`;
+}
+
+/* ---------- controls ---------- */
+let running = true, speed = 0.5, last = performance.now();
+const ICO = { pause: '<rect x="3" y="2" width="3.5" height="12"/><rect x="9.5" y="2" width="3.5" height="12"/>', play: '<path d="M4 2l10 6-10 6z"/>' };
+function setRunning(v) {
+  running = v;
+  $('ico').innerHTML = v ? ICO.pause : ICO.play;
+  $('playt').textContent = v ? 'Pause' : 'Play';
+  $('play').setAttribute('aria-label', v ? 'Pause' : 'Play');
+  document.body.classList.toggle('paused', !v);
+}
+$('play').addEventListener('click', () => { if (S.killed && !running) { reset(); } setRunning(!running); });
+$('replay').addEventListener('click', () => { reset(); draw(); setRunning(true); });
+$('speed').addEventListener('change', e => { speed = +e.target.value; });
+$('slow').addEventListener('change', e => { slow = +e.target.value; $('slowv').textContent = '×' + slow; plan(); draw(); setRunning(true); log(`Specialists are now ${slow}× slower. The run starts again: watch jobChan, then eventChan and fileChan fill up.`, 'warn'); });
+$('slow').addEventListener('input', e => { $('slowv').textContent = '×' + e.target.value; });
+$('panic').addEventListener('click', () => panic());
+$('stop').addEventListener('click', () => stop(true));
+segEls.forEach((el, i) => el.addEventListener('click', () => { seek(PLAN.starts[i] + (i ? 1 : 0)); draw(); }));
+function frame(now) {
+  let dt = Math.min(64, now - last); last = now;
+  if (running && !(S.killed && S.t > S.killed + 800)) { dt *= speed; while (dt > 0) { const d = Math.min(STEP, dt); step(d); dt -= d; } }
+  draw();
+  requestAnimationFrame(frame);
+}
+function start(saved) {
+  if (saved && [0.1, 0.2, 0.35, 0.5, 0.75, 1, 1.5, 2].includes(saved.speed)) { speed = saved.speed; $('speed').value = String(speed); }
+  if (saved && saved.slow >= 1 && saved.slow <= 5) { slow = saved.slow; $('slow').value = String(slow); $('slowv').textContent = '×' + slow; }
+  plan();
+  setRunning(!matchMedia('(prefers-reduced-motion: reduce)').matches);
+  draw();
+  requestAnimationFrame(frame);
+}
+window.claude?.hot?.snapshot?.(() => ({ speed, slow }));
+window.claude?.hot?.ready ? window.claude.hot.ready(start) : start(window.claude?.hot?.data ?? {});
+}
+</script>
+</body>
+</html>
