@@ -64,6 +64,12 @@ The desktop side is a single Go process built like a small distributed system, w
 - 📊 **Observability.** Heartbeats, CPU and memory of every process, and the fill level of every channel.
 - ✅ **CI.** Tests with the race detector, `golangci-lint`, `govulncheck` and benchmarks.
 
+<p align="center">
+  <img src="docs/screenshots/engine-backpressure.gif" width="420" alt="Backpressure: slow specialists fill jobChan, then eventChan, and the scanners pause 🚰">
+</p>
+
+▶️ Interactive version, with pause, replay, steps, panic and stop: open [docs/engine/index.html](docs/engine/index.html) in a browser.
+
 Details in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 The Go code mirrors what the Android app does, on top of Go's strengths with files, folders and concurrency. A desktop interface will follow the same design system. 🎨
